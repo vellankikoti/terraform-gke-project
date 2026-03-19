@@ -1,0 +1,417 @@
+########################################
+# Staging Environment - Main Configuration
+########################################
+
+terraform {
+  required_version = ">= 1.5.0"
+
+  backend "gcs" {
+    bucket = "myapp-terraform-state"
+    prefix = "environments/staging"
+  }
+
+  required_providers {
+    google = {
+      source  = "hashicorp/google"
+      version = ">= 5.0.0"
+    }
+    helm = {
+      source  = "hashicorp/helm"
+      version = ">= 2.11"
+    }
+    kubernetes = {
+      source  = "hashicorp/kubernetes"
+      version = ">= 2.23"
+    }
+  }
+}
+
+# -----------------------------------------------------
+# Providers
+# -----------------------------------------------------
+
+provider "google" {
+  project = var.project_id
+  region  = var.region
+}
+
+data "google_client_config" "default" {}
+
+provider "helm" {
+  kubernetes {
+    host                   = "https://${module.gke.cluster_endpoint}"
+    token                  = data.google_client_config.default.access_token
+    cluster_ca_certificate = base64decode(module.gke.cluster_ca_certificate)
+  }
+}
+
+provider "kubernetes" {
+  host                   = "https://${module.gke.cluster_endpoint}"
+  token                  = data.google_client_config.default.access_token
+  cluster_ca_certificate = base64decode(module.gke.cluster_ca_certificate)
+}
+
+# -----------------------------------------------------
+# Locals
+# -----------------------------------------------------
+
+locals {
+  environment  = "staging"
+  cluster_name = "${var.project_name}-${local.environment}"
+
+  common_labels = {
+    environment = local.environment
+    project     = var.project_name
+    managed_by  = "terraform"
+  }
+}
+
+# -----------------------------------------------------
+# VPC Module
+# -----------------------------------------------------
+
+module "vpc" {
+  source = "../../modules/vpc"
+
+  name_prefix             = local.cluster_name
+  project_id              = var.project_id
+  region                  = var.region
+  cluster_name            = local.cluster_name
+  vpc_cidr                = var.vpc_cidr
+  pods_cidr               = var.pods_cidr
+  services_cidr           = var.services_cidr
+  enable_nat              = true
+  enable_flow_logs        = true
+  create_database_subnets = false
+  environment             = local.environment
+  labels                  = local.common_labels
+}
+
+# -----------------------------------------------------
+# GKE Module
+# -----------------------------------------------------
+
+module "gke" {
+  source = "../../modules/gke"
+
+  cluster_name                  = local.cluster_name
+  project_id                    = var.project_id
+  region                        = var.region
+  vpc_id                        = module.vpc.vpc_self_link
+  subnet_id                     = module.vpc.private_subnet_id
+  pods_secondary_range_name     = module.vpc.pods_secondary_range_name
+  services_secondary_range_name = module.vpc.services_secondary_range_name
+  kubernetes_version            = var.kubernetes_version
+  release_channel               = "REGULAR"
+  private_cluster               = false
+  master_authorized_networks    = var.master_authorized_networks
+  environment                   = local.environment
+  labels                        = local.common_labels
+
+  default_node_pool = {
+    name         = "system"
+    machine_type = "e2-standard-4"
+    min_count    = 1
+    max_count    = 5
+    node_count   = 2
+    disk_size_gb = 100
+    disk_type    = "pd-standard"
+    image_type   = "COS_CONTAINERD"
+    labels       = {}
+    taints       = []
+  }
+
+  additional_node_pools = {
+    spot = {
+      machine_type = "e2-standard-4"
+      min_count    = 0
+      max_count    = 10
+      node_count   = 1
+      disk_size_gb = 100
+      disk_type    = "pd-standard"
+      image_type   = "COS_CONTAINERD"
+      spot         = true
+      labels = {
+        "cloud.google.com/gke-spot" = "true"
+      }
+      taints = [{
+        key    = "cloud.google.com/gke-spot"
+        value  = "true"
+        effect = "NO_SCHEDULE"
+      }]
+      tags = ["spot"]
+    }
+  }
+}
+
+# -----------------------------------------------------
+# Addons - Ingress NGINX
+# -----------------------------------------------------
+
+module "ingress_nginx" {
+  source = "../../modules/addons/ingress-nginx"
+
+  cluster_name  = module.gke.cluster_name
+  replica_count = 2
+}
+
+# -----------------------------------------------------
+# Addons - Prometheus (via Helm)
+# -----------------------------------------------------
+
+resource "helm_release" "prometheus" {
+  name             = "prometheus"
+  repository       = "https://prometheus-community.github.io/helm-charts"
+  chart            = "kube-prometheus-stack"
+  namespace        = "monitoring"
+  create_namespace = true
+  version          = "56.6.2"
+  timeout          = 600
+
+  set {
+    name  = "prometheus.prometheusSpec.replicas"
+    value = "1"
+  }
+
+  set {
+    name  = "alertmanager.enabled"
+    value = "true"
+  }
+
+  set {
+    name  = "grafana.enabled"
+    value = "false"
+  }
+
+  set {
+    name  = "prometheus.prometheusSpec.retention"
+    value = "7d"
+  }
+
+  set {
+    name  = "prometheus.prometheusSpec.resources.requests.cpu"
+    value = "500m"
+  }
+
+  set {
+    name  = "prometheus.prometheusSpec.resources.requests.memory"
+    value = "1Gi"
+  }
+
+  depends_on = [module.gke]
+}
+
+# -----------------------------------------------------
+# Addons - Reloader
+# -----------------------------------------------------
+
+resource "helm_release" "reloader" {
+  name             = "reloader"
+  repository       = "https://stakater.github.io/stakater-charts"
+  chart            = "reloader"
+  namespace        = "reloader"
+  create_namespace = true
+  version          = "1.0.72"
+  timeout          = 300
+
+  set {
+    name  = "reloader.watchGlobally"
+    value = "true"
+  }
+
+  depends_on = [module.gke]
+}
+
+# -----------------------------------------------------
+# Addons - External DNS
+# -----------------------------------------------------
+
+resource "helm_release" "external_dns" {
+  name             = "external-dns"
+  repository       = "https://kubernetes-sigs.github.io/external-dns"
+  chart            = "external-dns"
+  namespace        = "external-dns"
+  create_namespace = true
+  version          = "1.14.3"
+  timeout          = 300
+
+  set {
+    name  = "provider"
+    value = "google"
+  }
+
+  set {
+    name  = "google.project"
+    value = var.project_id
+  }
+
+  set {
+    name  = "policy"
+    value = "sync"
+  }
+
+  set {
+    name  = "sources[0]"
+    value = "ingress"
+  }
+
+  set {
+    name  = "sources[1]"
+    value = "service"
+  }
+
+  depends_on = [module.gke]
+}
+
+# -----------------------------------------------------
+# Addons - Cert Manager
+# -----------------------------------------------------
+
+resource "helm_release" "cert_manager" {
+  name             = "cert-manager"
+  repository       = "https://charts.jetstack.io"
+  chart            = "cert-manager"
+  namespace        = "cert-manager"
+  create_namespace = true
+  version          = "1.14.4"
+  timeout          = 600
+
+  set {
+    name  = "installCRDs"
+    value = "true"
+  }
+
+  set {
+    name  = "global.leaderElection.namespace"
+    value = "cert-manager"
+  }
+
+  set {
+    name  = "prometheus.enabled"
+    value = "true"
+  }
+
+  depends_on = [module.gke]
+}
+
+# -----------------------------------------------------
+# Addons - Grafana
+# -----------------------------------------------------
+
+resource "helm_release" "grafana" {
+  name             = "grafana"
+  repository       = "https://grafana.github.io/helm-charts"
+  chart            = "grafana"
+  namespace        = "monitoring"
+  create_namespace = true
+  version          = "7.3.7"
+  timeout          = 600
+
+  set {
+    name  = "replicas"
+    value = "1"
+  }
+
+  set {
+    name  = "persistence.enabled"
+    value = "true"
+  }
+
+  set {
+    name  = "persistence.size"
+    value = "10Gi"
+  }
+
+  set {
+    name  = "datasources.datasources\\.yaml.apiVersion"
+    value = "1"
+  }
+
+  set {
+    name  = "datasources.datasources\\.yaml.datasources[0].name"
+    value = "Prometheus"
+  }
+
+  set {
+    name  = "datasources.datasources\\.yaml.datasources[0].type"
+    value = "prometheus"
+  }
+
+  set {
+    name  = "datasources.datasources\\.yaml.datasources[0].url"
+    value = "http://prometheus-kube-prometheus-prometheus.monitoring:9090"
+  }
+
+  set {
+    name  = "datasources.datasources\\.yaml.datasources[0].access"
+    value = "proxy"
+  }
+
+  set {
+    name  = "datasources.datasources\\.yaml.datasources[0].isDefault"
+    value = "true"
+  }
+
+  depends_on = [helm_release.prometheus]
+}
+
+# -----------------------------------------------------
+# Addons - Fluent Bit
+# -----------------------------------------------------
+
+resource "helm_release" "fluent_bit" {
+  name             = "fluent-bit"
+  repository       = "https://fluent.github.io/helm-charts"
+  chart            = "fluent-bit"
+  namespace        = "logging"
+  create_namespace = true
+  version          = "0.43.0"
+  timeout          = 300
+
+  set {
+    name  = "config.outputs"
+    value = <<-EOT
+      [OUTPUT]
+          Name  stdout
+          Match *
+    EOT
+  }
+
+  depends_on = [module.gke]
+}
+
+# -----------------------------------------------------
+# Addons - OpenTelemetry Collector
+# -----------------------------------------------------
+
+resource "helm_release" "otel_collector" {
+  name             = "otel-collector"
+  repository       = "https://open-telemetry.github.io/opentelemetry-helm-charts"
+  chart            = "opentelemetry-collector"
+  namespace        = "observability"
+  create_namespace = true
+  version          = "0.82.0"
+  timeout          = 300
+
+  set {
+    name  = "mode"
+    value = "deployment"
+  }
+
+  set {
+    name  = "replicaCount"
+    value = "1"
+  }
+
+  set {
+    name  = "resources.requests.cpu"
+    value = "100m"
+  }
+
+  set {
+    name  = "resources.requests.memory"
+    value = "256Mi"
+  }
+
+  depends_on = [module.gke]
+}
