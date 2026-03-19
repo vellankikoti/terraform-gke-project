@@ -221,3 +221,331 @@ resource "helm_release" "reloader" {
 
   depends_on = [module.gke]
 }
+
+# -----------------------------------------------------
+# Addons - External DNS
+# -----------------------------------------------------
+
+resource "helm_release" "external_dns" {
+  name             = "external-dns"
+  repository       = "https://kubernetes-sigs.github.io/external-dns"
+  chart            = "external-dns"
+  namespace        = "external-dns"
+  create_namespace = true
+  version          = "1.14.3"
+  timeout          = 300
+
+  set {
+    name  = "provider"
+    value = "google"
+  }
+
+  set {
+    name  = "google.project"
+    value = var.project_id
+  }
+
+  set {
+    name  = "policy"
+    value = "upsert-only"
+  }
+
+  set {
+    name  = "sources[0]"
+    value = "ingress"
+  }
+
+  set {
+    name  = "sources[1]"
+    value = "service"
+  }
+
+  set {
+    name  = "replicas"
+    value = "1"
+  }
+
+  depends_on = [module.gke]
+}
+
+# -----------------------------------------------------
+# Addons - Cert Manager
+# -----------------------------------------------------
+
+resource "helm_release" "cert_manager" {
+  name             = "cert-manager"
+  repository       = "https://charts.jetstack.io"
+  chart            = "cert-manager"
+  namespace        = "cert-manager"
+  create_namespace = true
+  version          = "1.14.4"
+  timeout          = 600
+
+  set {
+    name  = "installCRDs"
+    value = "true"
+  }
+
+  set {
+    name  = "global.leaderElection.namespace"
+    value = "cert-manager"
+  }
+
+  set {
+    name  = "prometheus.enabled"
+    value = "true"
+  }
+
+  set {
+    name  = "replicaCount"
+    value = "1"
+  }
+
+  depends_on = [module.gke]
+}
+
+# -----------------------------------------------------
+# Addons - Grafana
+# -----------------------------------------------------
+
+resource "helm_release" "grafana" {
+  name             = "grafana"
+  repository       = "https://grafana.github.io/helm-charts"
+  chart            = "grafana"
+  namespace        = "monitoring"
+  create_namespace = true
+  version          = "7.3.7"
+  timeout          = 600
+
+  set {
+    name  = "replicas"
+    value = "1"
+  }
+
+  set {
+    name  = "persistence.enabled"
+    value = "true"
+  }
+
+  set {
+    name  = "persistence.size"
+    value = "5Gi"
+  }
+
+  set {
+    name  = "datasources.datasources\\.yaml.apiVersion"
+    value = "1"
+  }
+
+  set {
+    name  = "datasources.datasources\\.yaml.datasources[0].name"
+    value = "Prometheus"
+  }
+
+  set {
+    name  = "datasources.datasources\\.yaml.datasources[0].type"
+    value = "prometheus"
+  }
+
+  set {
+    name  = "datasources.datasources\\.yaml.datasources[0].url"
+    value = "http://prometheus-kube-prometheus-prometheus.monitoring:9090"
+  }
+
+  set {
+    name  = "datasources.datasources\\.yaml.datasources[0].access"
+    value = "proxy"
+  }
+
+  set {
+    name  = "datasources.datasources\\.yaml.datasources[0].isDefault"
+    value = "true"
+  }
+
+  depends_on = [helm_release.prometheus]
+}
+
+# -----------------------------------------------------
+# Addons - Fluent Bit
+# -----------------------------------------------------
+
+resource "helm_release" "fluent_bit" {
+  name             = "fluent-bit"
+  repository       = "https://fluent.github.io/helm-charts"
+  chart            = "fluent-bit"
+  namespace        = "logging"
+  create_namespace = true
+  version          = "0.43.0"
+  timeout          = 300
+
+  set {
+    name  = "config.outputs"
+    value = <<-EOT
+      [OUTPUT]
+          Name  stdout
+          Match *
+    EOT
+  }
+
+  set {
+    name  = "resources.requests.cpu"
+    value = "50m"
+  }
+
+  set {
+    name  = "resources.requests.memory"
+    value = "64Mi"
+  }
+
+  depends_on = [module.gke]
+}
+
+# -----------------------------------------------------
+# Addons - OpenTelemetry Collector
+# -----------------------------------------------------
+
+resource "helm_release" "otel_collector" {
+  name             = "otel-collector"
+  repository       = "https://open-telemetry.github.io/opentelemetry-helm-charts"
+  chart            = "opentelemetry-collector"
+  namespace        = "observability"
+  create_namespace = true
+  version          = "0.82.0"
+  timeout          = 300
+
+  set {
+    name  = "mode"
+    value = "deployment"
+  }
+
+  set {
+    name  = "replicaCount"
+    value = "1"
+  }
+
+  set {
+    name  = "resources.requests.cpu"
+    value = "100m"
+  }
+
+  set {
+    name  = "resources.requests.memory"
+    value = "256Mi"
+  }
+
+  depends_on = [module.gke]
+}
+
+# -----------------------------------------------------
+# Addons - Argo CD
+# -----------------------------------------------------
+
+resource "helm_release" "argocd" {
+  name             = "argocd"
+  repository       = "https://argoproj.github.io/argo-helm"
+  chart            = "argo-cd"
+  namespace        = "argocd"
+  create_namespace = true
+  version          = "6.7.3"
+  timeout          = 600
+
+  set {
+    name  = "server.replicas"
+    value = "1"
+  }
+
+  set {
+    name  = "controller.replicas"
+    value = "1"
+  }
+
+  set {
+    name  = "repoServer.replicas"
+    value = "1"
+  }
+
+  set {
+    name  = "applicationSet.replicas"
+    value = "1"
+  }
+
+  set {
+    name  = "server.autoscaling.enabled"
+    value = "false"
+  }
+
+  set {
+    name  = "configs.params.server\\.insecure"
+    value = "true"
+  }
+
+  depends_on = [module.gke]
+}
+
+# -----------------------------------------------------
+# Addons - External Secrets Operator
+# -----------------------------------------------------
+
+resource "helm_release" "external_secrets" {
+  name             = "external-secrets"
+  repository       = "https://charts.external-secrets.io"
+  chart            = "external-secrets"
+  namespace        = "external-secrets"
+  create_namespace = true
+  version          = "0.9.13"
+  timeout          = 600
+
+  set {
+    name  = "installCRDs"
+    value = "true"
+  }
+
+  set {
+    name  = "replicaCount"
+    value = "1"
+  }
+
+  set {
+    name  = "webhook.replicaCount"
+    value = "1"
+  }
+
+  set {
+    name  = "certController.replicaCount"
+    value = "1"
+  }
+
+  depends_on = [module.gke]
+}
+
+# -----------------------------------------------------
+# Addons - Config Connector
+# -----------------------------------------------------
+
+resource "helm_release" "config_connector" {
+  name             = "config-connector"
+  repository       = "oci://us-docker.pkg.dev/gke-release/charts"
+  chart            = "config-connector-operator"
+  namespace        = "cnrm-system"
+  create_namespace = true
+  version          = "0.0.1"
+  timeout          = 600
+
+  depends_on = [module.gke]
+}
+
+resource "kubernetes_manifest" "config_connector_context" {
+  manifest = {
+    apiVersion = "core.cnrm.cloud.google.com/v1beta1"
+    kind       = "ConfigConnectorContext"
+    metadata = {
+      name      = "configconnectorcontext.core.cnrm.cloud.google.com"
+      namespace = "cnrm-system"
+    }
+    spec = {
+      googleServiceAccount = "${local.cluster_name}-cnrm@${var.project_id}.iam.gserviceaccount.com"
+    }
+  }
+
+  depends_on = [helm_release.config_connector]
+}

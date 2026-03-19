@@ -415,3 +415,127 @@ resource "helm_release" "otel_collector" {
 
   depends_on = [module.gke]
 }
+
+# -----------------------------------------------------
+# Addons - Argo CD
+# -----------------------------------------------------
+
+resource "helm_release" "argocd" {
+  name             = "argocd"
+  repository       = "https://argoproj.github.io/argo-helm"
+  chart            = "argo-cd"
+  namespace        = "argocd"
+  create_namespace = true
+  version          = "6.7.3"
+  timeout          = 600
+
+  set {
+    name  = "server.replicas"
+    value = "1"
+  }
+
+  set {
+    name  = "controller.replicas"
+    value = "1"
+  }
+
+  set {
+    name  = "repoServer.replicas"
+    value = "1"
+  }
+
+  set {
+    name  = "applicationSet.replicas"
+    value = "1"
+  }
+
+  set {
+    name  = "server.autoscaling.enabled"
+    value = "true"
+  }
+
+  set {
+    name  = "server.autoscaling.minReplicas"
+    value = "1"
+  }
+
+  set {
+    name  = "server.autoscaling.maxReplicas"
+    value = "3"
+  }
+
+  set {
+    name  = "configs.params.server\\.insecure"
+    value = "true"
+  }
+
+  depends_on = [module.gke]
+}
+
+# -----------------------------------------------------
+# Addons - External Secrets Operator
+# -----------------------------------------------------
+
+resource "helm_release" "external_secrets" {
+  name             = "external-secrets"
+  repository       = "https://charts.external-secrets.io"
+  chart            = "external-secrets"
+  namespace        = "external-secrets"
+  create_namespace = true
+  version          = "0.9.13"
+  timeout          = 600
+
+  set {
+    name  = "installCRDs"
+    value = "true"
+  }
+
+  set {
+    name  = "replicaCount"
+    value = "1"
+  }
+
+  set {
+    name  = "webhook.replicaCount"
+    value = "1"
+  }
+
+  set {
+    name  = "certController.replicaCount"
+    value = "1"
+  }
+
+  depends_on = [module.gke]
+}
+
+# -----------------------------------------------------
+# Addons - Config Connector
+# -----------------------------------------------------
+
+resource "helm_release" "config_connector" {
+  name             = "config-connector"
+  repository       = "oci://us-docker.pkg.dev/gke-release/charts"
+  chart            = "config-connector-operator"
+  namespace        = "cnrm-system"
+  create_namespace = true
+  version          = "0.0.1"
+  timeout          = 600
+
+  depends_on = [module.gke]
+}
+
+resource "kubernetes_manifest" "config_connector_context" {
+  manifest = {
+    apiVersion = "core.cnrm.cloud.google.com/v1beta1"
+    kind       = "ConfigConnectorContext"
+    metadata = {
+      name      = "configconnectorcontext.core.cnrm.cloud.google.com"
+      namespace = "cnrm-system"
+    }
+    spec = {
+      googleServiceAccount = "${local.cluster_name}-cnrm@${var.project_id}.iam.gserviceaccount.com"
+    }
+  }
+
+  depends_on = [helm_release.config_connector]
+}
